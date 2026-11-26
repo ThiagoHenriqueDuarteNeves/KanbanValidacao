@@ -76,6 +76,66 @@ function extractStep(actionCol, expectedCol) {
     return { action: actionCol, expected: expectedCol };
 }
 
+function splitNumberedSteps(value) {
+    value = (value || "").trim();
+    if (!value) return [];
+
+    const marker = /(?:^|\n)(?=\s*(?:passo\s*)?\d+\s*[.):-]\s*)/gi;
+    const starts = Array.from(value.matchAll(marker), match =>
+        match.index + (match[0].startsWith("\n") ? 1 : 0)
+    );
+
+    if (starts.length <= 1) return [value];
+
+    return starts.map((start, index) => {
+        const end = index + 1 < starts.length ? starts[index + 1] : value.length;
+        return value.slice(start, end).trim();
+    });
+}
+
+function extractSteps(actionCol, expectedCol) {
+    const action = (actionCol || "").trim();
+    const expected = (expectedCol || "").trim();
+
+    if (!action && !expected) return [];
+
+    const actionSteps = splitNumberedSteps(action);
+    const expectedSteps = splitNumberedSteps(expected);
+    const stepCount = Math.max(actionSteps.length, expectedSteps.length);
+
+    if (stepCount <= 1) {
+        const step = extractStep(action, expected);
+        return step ? [step] : [];
+    }
+
+    return Array.from({ length: stepCount }, (_, index) => ({
+        action: actionSteps[index] || (index === 0 && actionSteps[0] ? actionSteps[0] : ""),
+        expected: expectedSteps[index] || (index === 0 && expectedSteps[0] ? expectedSteps[0] : "")
+    })).filter(step => step.action || step.expected);
+}
+
+function decodeImportedFile(buffer) {
+    const bytes = new Uint8Array(buffer);
+
+    if (bytes[0] === 0xFF && bytes[1] === 0xFE) {
+        return new TextDecoder("utf-16le").decode(buffer);
+    }
+
+    if (bytes[0] === 0xFE && bytes[1] === 0xFF) {
+        return new TextDecoder("utf-16be").decode(buffer);
+    }
+
+    if (bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
+        return new TextDecoder("utf-8").decode(buffer);
+    }
+
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    } catch (error) {
+        return new TextDecoder("windows-1252").decode(buffer);
+    }
+}
+
 function parseCSV(csv) {
     if (!csv) return [];
 
@@ -93,13 +153,18 @@ function parseCSV(csv) {
         const c = csv[i];
         const next = csv[i + 1];
 
-        if (c === '"') {
-            if (quoted && next === '"') {
+        if (c === '"' && quoted) {
+            if (next === '"') {
                 field += '"';
                 i++;
             } else {
-                quoted = !quoted;
+                quoted = false;
             }
+            continue;
+        }
+
+        if (c === '"' && field.length === 0) {
+            quoted = true;
             continue;
         }
 
@@ -185,17 +250,11 @@ function parseCSV(csv) {
                 steps: []
             };
 
-            const step = extractStep(c[scriptIdx], c[expectedIdx]);
-            if (step) {
-                current.steps.push(step);
-            }
+            current.steps.push(...extractSteps(c[scriptIdx], c[expectedIdx]));
 
             result.push(current);
         } else if (current) {
-            const step = extractStep(c[scriptIdx], c[expectedIdx]);
-            if (step) {
-                current.steps.push(step);
-            }
+            current.steps.push(...extractSteps(c[scriptIdx], c[expectedIdx]));
         }
     }
 
@@ -319,24 +378,40 @@ function editScenario(id) {
 
     document.getElementById("editId").value = s.id;
     document.getElementById("editName").value = s.name;
-    document.getElementById("editObjective").value = s.objective;
-    document.getElementById("editPre").value = s.pre;
-    document.getElementById("editPriority").value = s.priority;
+    document.getElementById("editStatus").value = s.status || "";
+    document.getElementById("editObjective").value = s.objective || "";
+    document.getElementById("editPre").value = s.pre || "";
 
-    document.getElementById("editSteps").innerHTML = s.steps.map(
+    const prioritySelect = document.getElementById("editPriority");
+    const importedPriority = prioritySelect.querySelector("option[data-imported]");
+    if (importedPriority) importedPriority.remove();
+
+    const priority = s.priority || "";
+    if (!Array.from(prioritySelect.options).some(option => option.value === priority)) {
+        const option = document.createElement("option");
+        option.value = priority;
+        option.textContent = priority;
+        option.dataset.imported = "true";
+        prioritySelect.appendChild(option);
+    }
+    prioritySelect.value = priority;
+
+    const steps = s.steps.length ? s.steps : [{ action: "", expected: "" }];
+    document.getElementById("editSteps").innerHTML = steps.map(
         (step, index) => `
             <hr>
             <h4>Passo ${index + 1}</h4>
-            <p>
-                <b>Ação:</b><br>
-                ${formatText(step.action || "-")}
-            </p>
-            <p>
-                <b>Resultado Esperado:</b><br>
-                ${formatText(step.expected || "-")}
-            </p>
+            <label for="editAction${index}">Ação</label>
+            <textarea id="editAction${index}"></textarea>
+            <label for="editExpected${index}">Resultado Esperado</label>
+            <textarea id="editExpected${index}"></textarea>
         `
     ).join("");
+
+    steps.forEach((step, index) => {
+        document.getElementById(`editAction${index}`).value = step.action || "";
+        document.getElementById(`editExpected${index}`).value = step.expected || "";
+    });
 
     document.getElementById("editModal").style.display = "flex";
 }
@@ -351,9 +426,19 @@ function saveEdit() {
     if (!s) return;
 
     s.name = document.getElementById("editName").value;
+    s.status = document.getElementById("editStatus").value;
     s.objective = document.getElementById("editObjective").value;
     s.pre = document.getElementById("editPre").value;
     s.priority = document.getElementById("editPriority").value;
+
+    const steps = s.steps.length ? s.steps : [{ action: "", expected: "" }];
+    steps.forEach((step, index) => {
+        step.action = document.getElementById(`editAction${index}`).value;
+        step.expected = document.getElementById(`editExpected${index}`).value;
+    });
+    if (!s.steps.length && (steps[0].action || steps[0].expected)) {
+        s.steps = steps;
+    }
 
     save();
     closeEditModal();
@@ -423,7 +508,7 @@ function exportCSV() {
     });
 
     const blob = new Blob(
-        [lines.join("\r\n")],
+        ["\uFEFF", lines.join("\r\n")],
         { type: "text/csv;charset=utf-8;" }
     );
     const a = document.createElement("a");
@@ -443,7 +528,7 @@ document.getElementById("file").addEventListener("change", e => {
 
     const reader = new FileReader();
     reader.onload = result => {
-        const content = result.target.result;
+        const content = decodeImportedFile(result.target.result);
         let novos = [];
 
         if (file.name.endsWith(".json")) {
@@ -477,7 +562,7 @@ document.getElementById("file").addEventListener("change", e => {
         e.target.value = "";
     };
 
-    reader.readAsText(file, "utf-8");
+    reader.readAsArrayBuffer(file);
 });
 
 document.getElementById("search").addEventListener("input", render);

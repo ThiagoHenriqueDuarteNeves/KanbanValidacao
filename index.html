@@ -291,25 +291,33 @@ select{
             type="hidden"
             id="editId">
 
-        <label>Nome</label>
+        <label for="editName">Nome</label>
 
         <input id="editName">
 
-        <label>Objetivo</label>
+        <label for="editStatus">Status</label>
+
+        <textarea id="editStatus"></textarea>
+
+        <label for="editObjective">Objetivo</label>
 
         <textarea
             id="editObjective">
         </textarea>
 
-        <label>Pré-condição</label>
+        <label for="editPre">Pré-condição</label>
 
         <textarea
             id="editPre">
         </textarea>
 
-        <label>Prioridade</label>
+        <label for="editPriority">Prioridade</label>
 
         <select id="editPriority">
+
+            <option value="">
+                Sem prioridade
+            </option>
 
             <option>
                 Alta
